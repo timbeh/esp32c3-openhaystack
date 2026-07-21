@@ -2,9 +2,8 @@
 import sys
 import base64
 import hashlib
-import random
+import secrets
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.backends import default_backend
 import argparse
 import shutil
 import os
@@ -62,7 +61,7 @@ parser.add_argument('-p', '--prefix', help='prefix of the keyfiles')
 parser.add_argument(
     '-y', '--yaml', help='yaml file where to write the list of generated keys')
 parser.add_argument(
-    '-v', '--verbose', help='print keys as they are generated', action="store_true")
+    '-v', '--verbose', help='show progress without printing key material', action="store_true")
 parser.add_argument(
 
     '-tinfs', '--thisisnotforstalking', help=argparse.SUPPRESS)   
@@ -92,7 +91,7 @@ os.mkdir(final_directory)
 prefix = ''
 
 if args.prefix is None:
-    prefix = ''.join(random.choice(string.ascii_uppercase +
+    prefix = ''.join(secrets.choice(string.ascii_uppercase +
                      string.digits) for _ in range(6))
 else:
     prefix = args.prefix
@@ -119,9 +118,9 @@ print(f'Output will be written to {OUTPUT_FOLDER}')
 additionalKeys = []
 i = 0
 while i < args.nkeys:
-    priv = random.getrandbits(224)
-    adv = ec.derive_private_key(priv, ec.SECP224R1(
-    ), default_backend()).public_key().public_numbers().x
+    pair = ec.generate_private_key(ec.SECP224R1()).private_numbers()
+    priv = pair.private_value
+    adv = pair.public_numbers.x
     if isV3:
         priv_bytes = priv.to_bytes(28, 'big')
         adv_bytes = adv.to_bytes(28, 'big')
@@ -146,10 +145,7 @@ while i < args.nkeys:
         additionalKeys.append(priv_b64)  # The last one is the leading one
 
     if args.verbose:
-        print('%d)' % (i+1))
-        print('Private key: %s' % priv_b64)
-        print('Advertisement key: %s' % adv_b64)
-        print('Hashed adv key: %s' % s256_b64)
+        print(f'Generated key {i} of {args.nkeys}')
 
     if '/' in s256_b64[:7]:
         print(
@@ -167,7 +163,7 @@ if (len(additionalKeys) > 0):
 
 
 devices.write(TEMPLATE.substitute(name=prefix,
-                                  id=str(random.choice(
+                                  id=str(secrets.choice(
                                       range(0, 10000000))),
                                   privateKey=priv_b64,
                                   additionalKeys=addKeysS
