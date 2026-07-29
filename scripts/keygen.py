@@ -1,5 +1,4 @@
-#!/usr/bin/env python
-import sys
+#!/usr/bin/env python3
 import base64
 import hashlib
 import secrets
@@ -28,30 +27,6 @@ TEMPLATE = Template('{'
                     '\"isActive\": true,'
                     '\"additionalKeys\": [$additionalKeys]'
                     '}')
-
-
-def int_to_bytes(n, length, endianess='big'):
-    h = '%x' % n
-    s = ('0'*(len(h) % 2) + h).zfill(length*2).decode('hex')
-    return s if endianess == 'big' else s[::-1]
-
-
-def to_C_byte_array(adv_key, isV3):
-    out = '{'
-    for element in range(0, len(adv_key)):
-        e = adv_key[element] if isV3 else ord(adv_key[element])
-        out = out + "0x{:02x}".format(e)
-        if element != len(adv_key)-1:
-            out = out + ','
-
-    out = out + '}'
-    return out
-
-
-def sha256(data):
-    digest = hashlib.new("sha256")
-    digest.update(data)
-    return digest.digest()
 
 
 parser = argparse.ArgumentParser()
@@ -112,25 +87,17 @@ fname = '%s.keys' % (prefix)
 keys = open(OUTPUT_FOLDER + fname, 'w')
 
 
-isV3 = sys.version_info.major > 2
-print('Using python3' if isV3 else 'Using python2')
 print(f'Output will be written to {OUTPUT_FOLDER}')
 additionalKeys = []
 i = 0
 while i < args.nkeys:
     pair = ec.generate_private_key(ec.SECP224R1()).private_numbers()
-    priv = pair.private_value
-    adv = pair.public_numbers.x
-    if isV3:
-        priv_bytes = priv.to_bytes(28, 'big')
-        adv_bytes = adv.to_bytes(28, 'big')
-    else:
-        priv_bytes = int_to_bytes(priv, 28)
-        adv_bytes = int_to_bytes(adv, 28)
+    priv_bytes = pair.private_value.to_bytes(28, 'big')
+    adv_bytes = pair.public_numbers.x.to_bytes(28, 'big')
 
     priv_b64 = base64.b64encode(priv_bytes).decode("ascii")
     adv_b64 = base64.b64encode(adv_bytes).decode("ascii")
-    s256_b64 = base64.b64encode(sha256(adv_bytes)).decode("ascii")
+    s256_b64 = base64.b64encode(hashlib.sha256(adv_bytes).digest()).decode("ascii")
 
     if '/' in s256_b64[:7]:
         print(
@@ -139,7 +106,7 @@ while i < args.nkeys:
     else:
         i += 1
 
-    keyfile.write(base64.b64decode(adv_b64))
+    keyfile.write(adv_bytes)
 
     if i < args.nkeys:
         additionalKeys.append(priv_b64)  # The last one is the leading one
@@ -147,15 +114,11 @@ while i < args.nkeys:
     if args.verbose:
         print(f'Generated key {i} of {args.nkeys}')
 
-    if '/' in s256_b64[:7]:
-        print(
-            'no key file written, there was a / in the b64 of the hashed pubkey :(')
-    else:
-        keys.write('Private key: %s\n' % priv_b64)
-        keys.write('Advertisement key: %s\n' % adv_b64)
-        keys.write('Hashed adv key: %s\n' % s256_b64)
-        if args.yaml:
-            yaml.write('    - "%s"\n' % adv_b64)
+    keys.write('Private key: %s\n' % priv_b64)
+    keys.write('Advertisement key: %s\n' % adv_b64)
+    keys.write('Hashed adv key: %s\n' % s256_b64)
+    if args.yaml:
+        yaml.write('    - "%s"\n' % adv_b64)
 
 addKeysS = ''
 if (len(additionalKeys) > 0):
