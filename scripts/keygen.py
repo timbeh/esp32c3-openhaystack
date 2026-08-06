@@ -4,7 +4,7 @@ import hashlib
 import secrets
 from cryptography.hazmat.primitives.asymmetric import ec
 import argparse
-import shutil
+import re
 import os
 import string
 from string import Template
@@ -54,13 +54,21 @@ if args.nkeys < 1 or args.nkeys > MAX_KEYS:
         "Number of keys out of range (between 1 and " + str(MAX_KEYS) + ")")
 
 
-current_directory = os.getcwd()
-final_directory = os.path.join(SCRIPT_DIR, 'output/')
+for name in (args.prefix, args.yaml):
+    if name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        parser.error("Use a filename starting with a letter or digit and only letters, digits, _, . or -")
 
-if os.path.exists(final_directory):
-    shutil.rmtree(final_directory)
+os.makedirs(OUTPUT_FOLDER, mode=0o700, exist_ok=True)
 
-os.mkdir(final_directory)
+
+def create_file(name, mode='x'):
+    def private_file(path, flags):
+        return os.open(path, flags, 0o600)
+
+    try:
+        return open(os.path.join(OUTPUT_FOLDER, name), mode, opener=private_file)
+    except FileExistsError:
+        parser.error(f"{name} already exists. Choose a different prefix.")
 
 
 prefix = ''
@@ -72,19 +80,19 @@ else:
     prefix = args.prefix
 
 if args.yaml:
-    yaml = open(OUTPUT_FOLDER + prefix + '_' + args.yaml + '.yaml', 'w')
+    yaml = create_file(prefix + '_' + args.yaml + '.yaml')
     yaml.write('  keys:\n')
 
 
-keyfile = open(OUTPUT_FOLDER + prefix + '_keyfile', 'wb')
+keyfile = create_file(prefix + '_keyfile', 'xb')
 
 keyfile.write(struct.pack("B", args.nkeys))
 
-devices = open(OUTPUT_FOLDER + prefix + '_devices.json', 'w')
+devices = create_file(prefix + '_devices.json')
 devices.write('[\n')
 
 fname = '%s.keys' % (prefix)
-keys = open(OUTPUT_FOLDER + fname, 'w')
+keys = create_file(fname)
 
 
 print(f'Output will be written to {OUTPUT_FOLDER}')

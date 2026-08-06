@@ -61,3 +61,9 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+
+# Generated OpenHaystack files, including copies outside scripts/
+*.keys
+*_keyfile
+*_devices.json
+.ruff_cache/
