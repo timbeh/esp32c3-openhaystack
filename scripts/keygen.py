@@ -1,32 +1,72 @@
 #!/usr/bin/env python3
+"""Generate OpenHaystack files compatible with macless-haystack."""
+
+import argparse
 import base64
 import hashlib
+import json
 import secrets
-from cryptography.hazmat.primitives.asymmetric import ec
-import argparse
-import re
 import os
+import re
 import string
-from string import Template
-import struct
+from pathlib import Path
 
-# Get the directory where the script is located
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_FOLDER = os.path.join(SCRIPT_DIR, 'output/')
-TEMPLATE = Template('{'
-                    '\"id\": $id,'
-                    '\"colorComponents\": ['
-                    '    0,'
-                    '    1,'
-                    '    0,'
-                    '    1'
-                    '],'
-                    '\"name\": \"$name\",'
-                    '\"privateKey\": \"$privateKey\",'
-                    '\"icon\": \"\",'
-                    '\"isActive\": true,'
-                    '\"additionalKeys\": [$additionalKeys]'
-                    '}')
+from cryptography.hazmat.primitives.asymmetric import ec
+
+OUTPUT_FOLDER = Path(__file__).resolve().parent / "output"
+
+
+def encode(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def generate_key():
+    while True:
+        pair = ec.generate_private_key(ec.SECP224R1()).private_numbers()
+        public = pair.public_numbers.x.to_bytes(28, "big")
+        digest = encode(hashlib.sha256(public).digest())
+        # Some clients use the start of the hash as a filename.
+        if "/" not in digest[:7]:
+            return encode(pair.private_value.to_bytes(28, "big")), public, digest
+
+
+def generate_files(prefix, count, yaml_name, verbose):
+    private_keys = []
+    keyfile = bytearray([count])
+    records = []
+    yaml = ["  keys:"]
+    for i in range(count):
+        private, public, digest = generate_key()
+        private_keys.append(private)
+        keyfile.extend(public)
+        advertisement = encode(public)
+        records.extend([
+            f"Private key: {private}",
+            f"Advertisement key: {advertisement}",
+            f"Hashed adv key: {digest}",
+        ])
+        yaml.append(f'    - "{advertisement}"')
+        if verbose:
+            print(f"Generated key {i + 1} of {count}")
+
+    # Keep the last key as the primary key for existing importers.
+    device = {
+        "id": secrets.randbelow(10_000_000),
+        "colorComponents": [0, 1, 0, 1],
+        "name": prefix,
+        "privateKey": private_keys[-1],
+        "icon": "",
+        "isActive": True,
+        "additionalKeys": private_keys[:-1],
+    }
+    files = {
+        f"{prefix}.keys": ("\n".join(records) + "\n").encode(),
+        f"{prefix}_devices.json": json.dumps([device], indent=2).encode(),
+    }
+    if yaml_name:
+        files[f"{prefix}_{yaml_name}.yaml"] = ("\n".join(yaml) + "\n").encode()
+    files[f"{prefix}_keyfile"] = bytes(keyfile)
+    return files
 
 
 parser = argparse.ArgumentParser()
@@ -39,7 +79,7 @@ parser.add_argument(
     '-v', '--verbose', help='show progress without printing key material', action="store_true")
 parser.add_argument(
 
-    '-tinfs', '--thisisnotforstalking', help=argparse.SUPPRESS)   
+    '-tinfs', '--thisisnotforstalking', help=argparse.SUPPRESS)
 
 args = parser.parse_args()
 
@@ -48,7 +88,7 @@ MAX_KEYS = 1
 if (args.thisisnotforstalking == 'i_agree'):
     MAX_KEYS = 50
 
- 
+
 if args.nkeys < 1 or args.nkeys > MAX_KEYS:
     raise argparse.ArgumentTypeError(
         "Number of keys out of range (between 1 and " + str(MAX_KEYS) + ")")
@@ -79,65 +119,8 @@ if args.prefix is None:
 else:
     prefix = args.prefix
 
-if args.yaml:
-    yaml = create_file(prefix + '_' + args.yaml + '.yaml')
-    yaml.write('  keys:\n')
-
-
-keyfile = create_file(prefix + '_keyfile', 'xb')
-
-keyfile.write(struct.pack("B", args.nkeys))
-
-devices = create_file(prefix + '_devices.json')
-devices.write('[\n')
-
-fname = '%s.keys' % (prefix)
-keys = create_file(fname)
-
-
-print(f'Output will be written to {OUTPUT_FOLDER}')
-additionalKeys = []
-i = 0
-while i < args.nkeys:
-    pair = ec.generate_private_key(ec.SECP224R1()).private_numbers()
-    priv_bytes = pair.private_value.to_bytes(28, 'big')
-    adv_bytes = pair.public_numbers.x.to_bytes(28, 'big')
-
-    priv_b64 = base64.b64encode(priv_bytes).decode("ascii")
-    adv_b64 = base64.b64encode(adv_bytes).decode("ascii")
-    s256_b64 = base64.b64encode(hashlib.sha256(adv_bytes).digest()).decode("ascii")
-
-    if '/' in s256_b64[:7]:
-        print(
-            'Key skipped and regenerated, because there was a / in the b64 of the hashed pubkey :(')
-        continue
-    else:
-        i += 1
-
-    keyfile.write(adv_bytes)
-
-    if i < args.nkeys:
-        additionalKeys.append(priv_b64)  # The last one is the leading one
-
-    if args.verbose:
-        print(f'Generated key {i} of {args.nkeys}')
-
-    keys.write('Private key: %s\n' % priv_b64)
-    keys.write('Advertisement key: %s\n' % adv_b64)
-    keys.write('Hashed adv key: %s\n' % s256_b64)
-    if args.yaml:
-        yaml.write('    - "%s"\n' % adv_b64)
-
-addKeysS = ''
-if (len(additionalKeys) > 0):
-    addKeysS = "\"" + "\",\"".join(additionalKeys) + "\""
-
-
-devices.write(TEMPLATE.substitute(name=prefix,
-                                  id=str(secrets.choice(
-                                      range(0, 10000000))),
-                                  privateKey=priv_b64,
-                                  additionalKeys=addKeysS
-                                  ))
-
-devices.write(']')
+files = generate_files(prefix, args.nkeys, args.yaml, args.verbose)
+for name, data in files.items():
+    with create_file(name, 'xb') as output:
+        output.write(data)
+print(f"Generated {prefix} in {OUTPUT_FOLDER}")
