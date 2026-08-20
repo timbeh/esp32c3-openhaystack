@@ -40,11 +40,13 @@ def generate_files(prefix, count, yaml_name, verbose):
         private_keys.append(private)
         keyfile.extend(public)
         advertisement = encode(public)
-        records.extend([
-            f"Private key: {private}",
-            f"Advertisement key: {advertisement}",
-            f"Hashed adv key: {digest}",
-        ])
+        records.extend(
+            [
+                f"Private key: {private}",
+                f"Advertisement key: {advertisement}",
+                f"Hashed adv key: {digest}",
+            ]
+        )
         yaml.append(f'    - "{advertisement}"')
         if verbose:
             print(f"Generated key {i + 1} of {count}")
@@ -69,58 +71,65 @@ def generate_files(prefix, count, yaml_name, verbose):
     return files
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument(
-    '-n', '--nkeys', help='number of keys to generate', type=int, default=1)
-parser.add_argument('-p', '--prefix', help='prefix of the keyfiles')
-parser.add_argument(
-    '-y', '--yaml', help='yaml file where to write the list of generated keys')
-parser.add_argument(
-    '-v', '--verbose', help='show progress without printing key material', action="store_true")
-parser.add_argument(
-
-    '-tinfs', '--thisisnotforstalking', help=argparse.SUPPRESS)
-
-args = parser.parse_args()
-
-MAX_KEYS = 1
-
-if (args.thisisnotforstalking == 'i_agree'):
-    MAX_KEYS = 50
-
-
-if args.nkeys < 1 or args.nkeys > MAX_KEYS:
-    raise argparse.ArgumentTypeError(
-        "Number of keys out of range (between 1 and " + str(MAX_KEYS) + ")")
-
-
-for name in (args.prefix, args.yaml):
-    if name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
-        parser.error("Use a filename starting with a letter or digit and only letters, digits, _, . or -")
-
-os.makedirs(OUTPUT_FOLDER, mode=0o700, exist_ok=True)
-
-
-def create_file(name, mode='x'):
-    def private_file(path, flags):
-        return os.open(path, flags, 0o600)
-
+def save_files(folder, files):
+    """Create one export set exclusively, rolling back only files we created."""
+    if folder.is_symlink():
+        raise ValueError("Refusing to write keys through an output directory symlink")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    created = []
     try:
-        return open(os.path.join(OUTPUT_FOLDER, name), mode, opener=private_file)
+        for name, data in files.items():
+            path = folder / name
+            with open(
+                path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)
+            ) as out:
+                created.append(path)
+                out.write(data)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+
+
+def filename(value):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+        raise argparse.ArgumentTypeError(
+            "Use a letter or digit first, then letters, digits, underscores, dots or hyphens"
+        )
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-n", "--nkeys", type=int, default=1)
+    parser.add_argument("-p", "--prefix", type=filename, help="prefix of the keyfiles")
+    parser.add_argument(
+        "-y",
+        "--yaml",
+        type=filename,
+        help="also write PREFIX_NAME.yaml",
+        metavar="NAME",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="show progress")
+    parser.add_argument("-tinfs", "--thisisnotforstalking", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    limit = 50 if args.thisisnotforstalking == "i_agree" else 1
+    if not 1 <= args.nkeys <= limit:
+        parser.error(f"Number of keys must be between 1 and {limit}")
+
+    prefix = args.prefix or "".join(
+        secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6)
+    )
+    files = generate_files(prefix, args.nkeys, args.yaml, args.verbose)
+    try:
+        save_files(OUTPUT_FOLDER, files)
     except FileExistsError:
-        parser.error(f"{name} already exists. Choose a different prefix.")
+        parser.error("Output already exists. Choose a different prefix.")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Generated {prefix} in {OUTPUT_FOLDER}")
+    print(f"Flash only {prefix}_keyfile. Keep .keys and _devices.json private.")
 
 
-prefix = ''
-
-if args.prefix is None:
-    prefix = ''.join(secrets.choice(string.ascii_uppercase +
-                     string.digits) for _ in range(6))
-else:
-    prefix = args.prefix
-
-files = generate_files(prefix, args.nkeys, args.yaml, args.verbose)
-for name, data in files.items():
-    with create_file(name, 'xb') as output:
-        output.write(data)
-print(f"Generated {prefix} in {OUTPUT_FOLDER}")
+if __name__ == "__main__":
+    main()
