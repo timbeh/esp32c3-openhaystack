@@ -5,9 +5,9 @@ import argparse
 import base64
 import hashlib
 import json
-import secrets
 import os
 import re
+import secrets
 import string
 from pathlib import Path
 
