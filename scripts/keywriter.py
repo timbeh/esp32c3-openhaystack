@@ -5,6 +5,7 @@ import argparse
 import subprocess
 import base64
 import binascii
+from pathlib import Path
 import serial.tools.list_ports
 import glob
 
@@ -72,98 +73,70 @@ def parse_args():
     parser.add_argument('--port', '-p', help='Serial port of ESP32C3 (if not provided, will auto-detect)')
     return parser.parse_args()
 
-def is_binary_file(file_path):
-    """Check if file is binary by reading first few bytes"""
-    try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            f.read(4096)
-        return False
-    except UnicodeDecodeError:
-        return True
+KEY_SIZE = 28
+PARTITION_SIZE = 0x1000
+MAX_KEYS = (PARTITION_SIZE - 1) // KEY_SIZE
 
-def process_binary_keyfile(file_path):
-    """Process a binary keyfile directly from OpenHaystack"""
-    try:
-        with open(file_path, 'rb') as f:
-            key_data = f.read()
-        
-        # OpenHaystack keys are 28 bytes each
-        if len(key_data) < 28:
-            print(f"Error: Key file too short ({len(key_data)} bytes), expected at least 28 bytes")
-            return None
-        
-        # Check if it's a single key or multiple keys
-        if len(key_data) == 28:
-            # Single key
-            return [key_data]
-        else:
-            # First byte might be key count, check if it makes sense
-            key_count = key_data[0]
-            data_size = len(key_data) - 1
-            
-            if key_count > 0 and data_size % 28 == 0 and data_size // 28 == key_count:
-                # Format matches key count + keys
-                keys = []
-                for i in range(key_count):
-                    start = 1 + (i * 28)
-                    end = start + 28
-                    keys.append(key_data[start:end])
-                return keys
-            else:
-                # Just split the data into 28-byte chunks
-                return [key_data[i:i+28] for i in range(0, len(key_data), 28) if i+28 <= len(key_data)]
-    except Exception as e:
-        print(f"Error processing binary key file: {e}")
-        return None
 
-def process_text_keyfile(file_path):
-    """Process a text file with base64 encoded keys"""
-    keys = []
-    try:
-        with open(file_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        key_bytes = base64.b64decode(line)
-                        if len(key_bytes) == 28:
-                            keys.append(key_bytes)
-                        else:
-                            print(f"Warning: Key has incorrect length {len(key_bytes)} bytes, expected 28 bytes")
-                    except Exception as e:
-                        print(f"Error decoding key {line}: {e}")
-        return keys
-    except Exception as e:
-        print(f"Error processing text key file: {e}")
-        return None
+def parse_keyfile(data, fmt="auto"):
+    """Return the exact count-prefixed flash image, or reject the entire input."""
+    if fmt == "auto":
+        # Raw binary cannot be distinguished from a truncated counted file.
+        fmt = "counted" if data and len(data) == 1 + data[0] * KEY_SIZE else "base64"
+
+    if fmt == "counted":
+        if not data or len(data) != 1 + data[0] * KEY_SIZE:
+            raise ValueError("Binary key count does not match file length")
+        raw = data[1:]
+    elif fmt == "raw":
+        raw = data
+    elif fmt == "base64":
+        keys = []
+        for number, line in enumerate(data.splitlines(), 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                key = base64.b64decode(line, validate=True)
+            except binascii.Error:
+                raise ValueError(f"Invalid Base64 on line {number}") from None
+            if len(key) != KEY_SIZE or base64.b64encode(key) != line:
+                raise ValueError(f"Expected one Base64 advertising key on line {number}")
+            keys.append(key)
+        raw = b"".join(keys)
+    else:
+        raise ValueError("Unknown key format")
+
+    count, remainder = divmod(len(raw), KEY_SIZE)
+    if remainder or not 1 <= count <= MAX_KEYS:
+        raise ValueError(f"Expected 1 to {MAX_KEYS} complete 28-byte advertising keys")
+    for offset in range(0, len(raw), KEY_SIZE):
+        # NimBLE rejects static addresses whose 46 variable bits are all equal.
+        address = int.from_bytes(raw[offset : offset + 6], "big") & ((1 << 46) - 1)
+        if address in (0, (1 << 46) - 1):
+            raise ValueError(f"Invalid BLE address at key {offset // KEY_SIZE + 1}")
+    return bytes([count]) + raw
+
+
+def load_image(path, fmt="auto"):
+    if path.name.endswith((".keys", "_devices.json")):
+        raise ValueError("Private exports cannot be flashed. Use the public _keyfile.")
+    with path.open("rb") as source:
+        data = source.read(16385)
+    if len(data) > 16384:
+        raise ValueError("Key file too large")
+    return parse_keyfile(data, fmt)
+
 
 def write_key_partition(port, keys_file, deployed_dir):
-    # Check if the file is binary or text
-    is_binary = is_binary_file(keys_file)
-    
-    if is_binary:
-        print(f"Detected binary key file: {keys_file}")
-        keys = process_binary_keyfile(keys_file)
-    else:
-        print(f"Detected text key file: {keys_file}")
-        keys = process_text_keyfile(keys_file)
-    
-    if not keys or len(keys) == 0:
-        print("No valid keys found in the file. Aborting.")
-        return
-    
-    print(f"Found {len(keys)} keys in the file")
-    
-    # Create a binary file with the key count and all keys
-    with open('keys.bin', 'wb') as f:
-        # First byte is the key count
-        f.write(bytes([len(keys)]))
-        
-        # Write each key (28 bytes per key)
-        for key_bytes in keys:
-            f.write(key_bytes)
-            print(f"Added key: {binascii.hexlify(key_bytes).decode()}")
-    
+    try:
+        image = load_image(Path(keys_file))
+    except (ValueError, OSError) as exc:
+        sys.exit(str(exc))
+    print(f"Validated {image[0]} key(s)")
+    with open("keys.bin", "wb") as f:
+        f.write(image)
+
     # Use esptool to write the keys to the key partition
     cmd = [
         "python3", "-m", "esptool",
