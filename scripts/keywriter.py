@@ -2,7 +2,7 @@
 import sys
 import os
 import argparse
-import subprocess
+import esptool
 import base64
 import binascii
 from pathlib import Path
@@ -128,62 +128,39 @@ def load_image(path, fmt="auto"):
     return parse_keyfile(data, fmt)
 
 
-def write_key_partition(port, keys_file, deployed_dir):
-    try:
-        image = load_image(Path(keys_file))
-    except (ValueError, OSError) as exc:
-        sys.exit(str(exc))
-    print(f"Validated {image[0]} key(s)")
-    with open("keys.bin", "wb") as f:
-        f.write(image)
+KEY_OFFSET = 0x310000
 
-    # Use esptool to write the keys to the key partition
-    cmd = [
-        "python3", "-m", "esptool",
-        "--chip", "esp32c3",
-        "--port", port,
-        "--baud", "921600",
-        "write_flash",
-        "0x310000",  # Address of the key partition
-        "keys.bin"
-    ]
-    
-    print("Running command:", " ".join(cmd))
-    try:
-        subprocess.run(cmd, check=True)
-        print("Keys have been written to the device")
-        
-        # Move the keyfile to deployed directory after successful deployment
-        keyfile_name = os.path.basename(keys_file)
-        new_keyfile_path = os.path.join(deployed_dir, keyfile_name)
-        
-        os.rename(keys_file, new_keyfile_path)
-        print(f"Keyfile has been moved to: {new_keyfile_path}")
-        
-    except subprocess.CalledProcessError as e:
-        print(f"Error: Failed to write keys to the device: {e}")
-    except FileNotFoundError:
-        print("Error: esptool module not found. Please install it with 'pip install esptool'")
-    except Exception as e:
-        print(f"Error moving keyfile: {e}")
-    
-    # Clean up
-    if os.path.exists('keys.bin'):
-        os.remove('keys.bin')
 
-if __name__ == '__main__':
+def write_key_partition(port, image):
+    with esptool.detect_chip(port=port) as chip:
+        if chip.CHIP_NAME != "ESP32-C3":
+            raise ValueError("Expected an ESP32-C3")
+        esp = esptool.run_stub(chip)
+        esptool.attach_flash(esp)
+        esptool.write_flash(esp, [(KEY_OFFSET, image)])
+        if esptool.read_flash(esp, KEY_OFFSET, len(image)) != image:
+            raise ValueError("Key partition readback failed")
+        esptool.reset_chip(esp)
+
+
+def main():
     args = parse_args()
-    
-    # Setup directories and find the keyfile
     input_dir, deployed_dir = setup_directories()
-    keys_file = find_keyfile(input_dir)
-    print(f"Found keyfile: {os.path.basename(keys_file)}")
-    
-    # If port is not specified, auto-detect
-    if not args.port:
-        ports = list_available_ports()
-        selected_port = select_port(ports)
-    else:
-        selected_port = args.port
-    
-    write_key_partition(selected_port, keys_file, deployed_dir) 
+    path = Path(find_keyfile(input_dir))
+    target = Path(deployed_dir) / path.name
+    try:
+        image = load_image(path)
+        print(f"Validated {image[0]} key(s)")
+        if target.exists():
+            raise FileExistsError(f"{target} already exists")
+        port = args.port or select_port(list_available_ports())
+        write_key_partition(port, image)
+        print("Key partition verified")
+        os.link(path, target)
+        path.unlink()
+    except (OSError, ValueError, esptool.FatalError) as exc:
+        sys.exit(f"Error: {exc}")
+
+
+if __name__ == "__main__":
+    main()
