@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import sys
+import hashlib
+import struct
 import os
 import argparse
 import esptool
@@ -129,6 +131,35 @@ def load_image(path, fmt="auto"):
 
 
 KEY_OFFSET = 0x310000
+TABLE_OFFSET = 0x8000
+TABLE_SIZE = 0xC00
+ENTRY = struct.Struct("<2sBBII16sI")
+
+
+def check_partition_table(table):
+    """Require a checksummed ESP-IDF table with one matching, unshared key sector."""
+    found = False
+    for pos in range(0, TABLE_SIZE, ENTRY.size):
+        record = table[pos : pos + ENTRY.size]
+        if len(record) != ENTRY.size:
+            break
+        if record[:16] == b"\xeb\xeb" + b"\xff" * 14:
+            # ESP-IDF uses MD5 here as a format checksum.
+            digest = hashlib.md5(table[:pos], usedforsecurity=False).digest()
+            if found and digest == record[16:]:
+                return
+            break
+        magic, kind, subtype, offset, size, label, flags = ENTRY.unpack(record)
+        if magic != b"\xaa\x50":
+            break
+        if label.rstrip(b"\0") == b"key":
+            # data / nvs_keys, with the original label, offset, size and no flags.
+            if found or (kind, subtype, offset, size, flags) != (1, 4, KEY_OFFSET, PARTITION_SIZE, 0):
+                break
+            found = True
+        elif offset < KEY_OFFSET + PARTITION_SIZE and offset + size > KEY_OFFSET:
+            break
+    raise ValueError("Unexpected partition table. Upload this project's firmware first.")
 
 
 def write_key_partition(port, image):
@@ -137,6 +168,8 @@ def write_key_partition(port, image):
             raise ValueError("Expected an ESP32-C3")
         esp = esptool.run_stub(chip)
         esptool.attach_flash(esp)
+        table = esptool.read_flash(esp, TABLE_OFFSET, TABLE_SIZE)
+        check_partition_table(table)
         esptool.write_flash(esp, [(KEY_OFFSET, image)])
         if esptool.read_flash(esp, KEY_OFFSET, len(image)) != image:
             raise ValueError("Key partition readback failed")
