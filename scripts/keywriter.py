@@ -1,79 +1,67 @@
 #!/usr/bin/env python3
-import sys
-import hashlib
-import struct
-import os
 import argparse
-import esptool
 import base64
 import binascii
+import hashlib
+import os
+import struct
+import sys
 from pathlib import Path
+
+import esptool
 import serial.tools.list_ports
-import glob
 
-def list_available_ports():
-    """Return a list of available serial ports"""
-    ports = list(serial.tools.list_ports.comports())
-    return ports
+SCRIPT_DIR = Path(__file__).resolve().parent
 
-def select_port(ports):
-    """Let the user select a port from a list"""
+
+def select_port():
+    ports = sorted(serial.tools.list_ports.comports(), key=lambda p: p.device)
     if not ports:
-        print("No serial ports found. Please connect your ESP32C3 device.")
-        sys.exit(1)
-    
+        raise ValueError("No serial ports found. Connect the ESP32-C3 or use --port.")
     if len(ports) == 1:
-        selected_port = ports[0].device
-        print(f"Automatically selected the only available port: {selected_port}")
-        return selected_port
-    
-    print("Available serial ports:")
+        print(f"Selected {ports[0].device}")
+        return ports[0].device
+
     for i, port in enumerate(ports):
         print(f"[{i}] {port.device} - {port.description}")
-    
-    try:
-        choice = int(input("Select port number: "))
-        if 0 <= choice < len(ports):
-            return ports[choice].device
-        else:
-            print("Invalid selection. Please try again.")
-            return select_port(ports)
-    except ValueError:
-        print("Please enter a number.")
-        return select_port(ports)
+    while True:
+        try:
+            choice = int(input("Select port number: "))
+            if 0 <= choice < len(ports):
+                return ports[choice].device
+        except ValueError:
+            pass
+        except EOFError:
+            raise ValueError("Specify a serial port with --port") from None
+        print("Invalid selection. Please try again.")
 
-def setup_directories():
-    """Create input and deployed directories if they don't exist"""
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    input_dir = os.path.join(script_dir, 'input')
-    deployed_dir = os.path.join(script_dir, 'deployed')
-    
-    # Create directories if they don't exist
-    os.makedirs(input_dir, exist_ok=True)
-    os.makedirs(deployed_dir, exist_ok=True)
-    
-    return input_dir, deployed_dir
 
-def find_keyfile(input_dir):
-    """Find the keyfile in the input directory"""
-    keyfiles = glob.glob(os.path.join(input_dir, '*_keyfile'))
-    
-    if not keyfiles:
-        print(f"Error: No keyfile found in the {input_dir} directory. Please place a file ending with '_keyfile' in the input directory.")
-        sys.exit(1)
-    
-    if len(keyfiles) > 1:
-        print("Multiple keyfiles found. Please ensure only one keyfile exists in the input directory.")
-        for kf in keyfiles:
-            print(f"- {os.path.basename(kf)}")
-        sys.exit(1)
-    
-    return keyfiles[0]
+def find_keyfile():
+    files = list((SCRIPT_DIR / "input").glob("*_keyfile"))
+    if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
+        raise ValueError("Provide --keyfile or put one *_keyfile in scripts/input/")
+    return files[0]
 
-def parse_args():
-    parser = argparse.ArgumentParser(description='Write keys to ESP32C3 key partition')
-    parser.add_argument('--port', '-p', help='Serial port of ESP32C3 (if not provided, will auto-detect)')
-    return parser.parse_args()
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description="Write public keys to an ESP32-C3")
+    parser.add_argument(
+        "-p", "--port", help="serial port (default: auto-select or prompt)"
+    )
+    parser.add_argument(
+        "-k", "--keyfile", type=Path, help="input file to flash in place"
+    )
+    parser.add_argument(
+        "--format",
+        choices=("auto", "counted", "base64", "raw"),
+        default="auto",
+        help="auto detects counted binary and Base64. Request raw explicitly.",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="validate locally without serial access"
+    )
+    return parser.parse_args(argv)
+
 
 KEY_SIZE = 28
 PARTITION_SIZE = 0x1000
@@ -103,7 +91,9 @@ def parse_keyfile(data, fmt="auto"):
             except binascii.Error:
                 raise ValueError(f"Invalid Base64 on line {number}") from None
             if len(key) != KEY_SIZE or base64.b64encode(key) != line:
-                raise ValueError(f"Expected one Base64 advertising key on line {number}")
+                raise ValueError(
+                    f"Expected one Base64 advertising key on line {number}"
+                )
             keys.append(key)
         raw = b"".join(keys)
     else:
@@ -121,7 +111,7 @@ def parse_keyfile(data, fmt="auto"):
 
 
 def load_image(path, fmt="auto"):
-    if path.name.endswith((".keys", "_devices.json")):
+    if path.resolve().name.lower().endswith((".keys", "_devices.json")):
         raise ValueError("Private exports cannot be flashed. Use the public _keyfile.")
     with path.open("rb") as source:
         data = source.read(16385)
@@ -154,12 +144,20 @@ def check_partition_table(table):
             break
         if label.rstrip(b"\0") == b"key":
             # data / nvs_keys, with the original label, offset, size and no flags.
-            if found or (kind, subtype, offset, size, flags) != (1, 4, KEY_OFFSET, PARTITION_SIZE, 0):
+            if found or (kind, subtype, offset, size, flags) != (
+                1,
+                4,
+                KEY_OFFSET,
+                PARTITION_SIZE,
+                0,
+            ):
                 break
             found = True
         elif offset < KEY_OFFSET + PARTITION_SIZE and offset + size > KEY_OFFSET:
             break
-    raise ValueError("Unexpected partition table. Upload this project's firmware first.")
+    raise ValueError(
+        "Unexpected partition table. Upload this project's firmware first."
+    )
 
 
 def write_key_partition(port, image):
@@ -176,21 +174,30 @@ def write_key_partition(port, image):
         esptool.reset_chip(esp)
 
 
-def main():
-    args = parse_args()
-    input_dir, deployed_dir = setup_directories()
-    path = Path(find_keyfile(input_dir))
-    target = Path(deployed_dir) / path.name
+def main(argv=None):
+    args = parse_args(argv)
     try:
-        image = load_image(path)
-        print(f"Validated {image[0]} key(s)")
-        if target.exists():
-            raise FileExistsError(f"{target} already exists")
-        port = args.port or select_port(list_available_ports())
-        write_key_partition(port, image)
+        path = args.keyfile or find_keyfile()
+        image = load_image(path, args.format)
+        print(f"Validated {image[0]} key(s), {len(image)} bytes at {KEY_OFFSET:#x}")
+        if args.dry_run:
+            return
+
+        # Only the original scripts/input queue moves files after a verified write.
+        target = SCRIPT_DIR / "deployed" / path.name
+        if not args.keyfile:
+            target.parent.mkdir(mode=0o700, exist_ok=True)
+            if target.exists() or target.is_symlink():
+                raise FileExistsError(
+                    f"{target} already exists. Use -k to keep the input."
+                )
+
+        write_key_partition(args.port or select_port(), image)
         print("Key partition verified")
-        os.link(path, target)
-        path.unlink()
+        if not args.keyfile:
+            os.link(path, target)  # Atomic, never overwrites an existing deployment.
+            path.unlink()
+            print(f"Archived input in {target}")
     except (OSError, ValueError, esptool.FatalError) as exc:
         sys.exit(f"Error: {exc}")
 
