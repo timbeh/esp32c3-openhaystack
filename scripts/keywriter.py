@@ -72,7 +72,9 @@ def parse_keyfile(data, fmt="auto"):
     """Return the exact count-prefixed flash image, or reject the entire input."""
     if fmt == "auto":
         # Raw binary cannot be distinguished from a truncated counted file.
-        fmt = "counted" if data and len(data) == 1 + data[0] * KEY_SIZE else "base64"
+        # A text file can coincidentally have the length implied by its first letter.
+        text = all(32 <= b <= 126 or b in b"\r\n\t" for b in data)
+        fmt = "base64" if text else "counted"
 
     if fmt == "counted":
         if not data or len(data) != 1 + data[0] * KEY_SIZE:
