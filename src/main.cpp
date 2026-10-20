@@ -3,27 +3,12 @@
 #include <esp_partition.h>
 #include <esp_random.h>
 
+#include "beacon.h"
+
 #define DELAY_IN_S 10
 #define REUSE_CYCLES 30
 
-/** Random device address */
-static uint8_t rnd_addr[6] = {0xFF, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
-
-/** Advertisement payload */
-static uint8_t adv_data[31] = {
-    0x1e,       /* Length (30) */
-    0xff,       /* Manufacturer Specific Data (type 0xff) */
-    0x4c, 0x00, /* Company ID (Apple) */
-    0x12, 0x19, /* Offline Finding type and length */
-    0x00,       /* State */
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, /* First two bits */
-    0x00  /* Hint (0x00) */
-};
-
-static uint8_t public_key[28];
+static beacon::Key public_key;
 static uint8_t key_index = 0;
 static uint8_t cycle = 0;
 static uint8_t key_count = 0;
@@ -48,47 +33,6 @@ uint8_t get_key_count() {
         return 0;
     }
     return keyCount[0];
-}
-
-void set_addr_from_key(uint8_t *addr, uint8_t *public_key) {
-    addr[0] = public_key[0] | 0b11000000;
-    addr[1] = public_key[1];
-    addr[2] = public_key[2];
-    addr[3] = public_key[3];
-    addr[4] = public_key[4];
-    addr[5] = public_key[5];
-}
-
-void set_payload_from_key(uint8_t *payload, uint8_t *public_key) {
-    // Ensure we don't exceed the payload length
-    if (sizeof(adv_data) < 31) {
-        Serial.println("ERROR: Advertisement data buffer too small");
-        return;
-    }
-
-    /* copy last 22 bytes */
-    memcpy(&payload[7], &public_key[6], 22);
-    /* append two bits of public key */
-    payload[29] = public_key[0] >> 6;
-}
-
-// Function to set custom random address for NimBLE
-bool set_random_address(uint8_t *address) {
-    if (address == NULL) {
-        Serial.println("ERROR: Invalid address pointer");
-        return false;
-    }
-
-    // Create a NimBLEAddress from the byte array
-    NimBLEAddress nimbleAddr(address, 1); // 1 = RANDOM address type
-
-    // Use the internal NimBLE API to set the address
-    if (BLE_HS_ECONTROLLER == ble_hs_id_set_rnd(const_cast<uint8_t*>(nimbleAddr.getNative()))) {
-        Serial.println("ERROR: Failed to set random address");
-        return false;
-    }
-
-    return true;
 }
 
 void setup() {
@@ -127,42 +71,15 @@ void loop() {
         return;
     }
 
-    // Update address and payload with the key
-    set_addr_from_key(rnd_addr, public_key);
-    set_payload_from_key(adv_data, public_key);
-
-    // Set the custom random address for BLE
-    if (!set_random_address(rnd_addr)) {
-        Serial.println("ERROR: Failed to set custom random address");
+    const auto packet = beacon::encode(public_key);
+    if (ble_hs_id_set_rnd(packet.address) != 0) {
+        Serial.println("Could not configure beacon");
         delay(1000);
         return;
     }
-
-    // Get advertising instance directly from NimBLEDevice
     NimBLEAdvertising *pAdvertising = NimBLEDevice::getAdvertising();
-
-    // Create the advertisement data
     NimBLEAdvertisementData advData;
-
-    // Create manufacturer data
-    std::string mfgData;
-    mfgData.push_back(0x4c);  // Apple company ID (LSB)
-    mfgData.push_back(0x00);  // Apple company ID (MSB)
-    mfgData.push_back(0x12);  // Offline Finding type
-    mfgData.push_back(0x19);  // Offline Finding length
-    mfgData.push_back(0x00);  // State
-
-    // Add the public key
-    for (int i = 6; i < 28; i++) {
-        mfgData.push_back(public_key[i]);
-    }
-
-    // Add only the first two bits (remove the hint byte)
-    mfgData.push_back(public_key[0] >> 6);
-
-    advData.setManufacturerData(mfgData);
-
-    // Set the advertisement data
+    advData.addData(std::string(reinterpret_cast<const char *>(packet.payload), sizeof(packet.payload)));
     pAdvertising->setAdvertisementData(advData);
 
     // Configure advertisement parameters
