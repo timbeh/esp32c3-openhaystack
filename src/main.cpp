@@ -43,9 +43,6 @@ void setup() {
     NimBLEDevice::init("ESP32C3");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
 
-    // This must be set to use a custom random address
-    NimBLEDevice::setOwnAddrType(BLE_ADDR_RANDOM);
-
     // Get key count and start with random index
     key_count = get_key_count();
     if (key_count > 0) {
@@ -54,6 +51,38 @@ void setup() {
     } else {
         Serial.println("ERROR: No keys found in partition!");
     }
+}
+
+// Use NimBLE GAP directly so failures setting either half of the packet
+// cannot be mistaken for a successful advertisement.
+static int advertise(const beacon::Packet &packet) {
+    if (ble_gap_adv_active()) {
+        // Never change address or data while the previous window is still active.
+        const int rc = ble_gap_adv_stop();
+        return rc == 0 ? BLE_HS_EBUSY : rc;
+    }
+    int rc = ble_hs_id_set_rnd(packet.address);
+    if (rc != 0) {
+        return rc;
+    }
+    rc = ble_gap_adv_set_data(packet.payload, sizeof(packet.payload));
+    if (rc != 0) {
+        return rc;
+    }
+
+    ble_gap_adv_params params = {};
+    params.conn_mode = BLE_GAP_CONN_MODE_NON;
+    params.disc_mode = BLE_GAP_DISC_MODE_NON;  // No scan response
+    params.itvl_min = params.itvl_max = 0x0500;  // 800 ms in 0.625 ms units
+    constexpr int windowMs = 1000;
+    // Bound the procedure even if the loop task is delayed or stop fails.
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_RANDOM, nullptr, windowMs + 100,
+                           &params, nullptr, nullptr);
+    if (rc != 0) {
+        return rc;
+    }
+    delay(windowMs);
+    return ble_gap_adv_stop();
 }
 
 void loop() {
@@ -71,31 +100,12 @@ void loop() {
         return;
     }
 
-    const auto packet = beacon::encode(public_key);
-    if (ble_hs_id_set_rnd(packet.address) != 0) {
-        Serial.println("Could not configure beacon");
+    const int rc = advertise(beacon::encode(public_key));
+    if (rc != 0) {
+        Serial.printf("Advertising failed (NimBLE %d), retrying\n", rc);
         delay(1000);
         return;
     }
-    NimBLEAdvertising *pAdvertising = NimBLEDevice::getAdvertising();
-    NimBLEAdvertisementData advData;
-    advData.addData(std::string(reinterpret_cast<const char *>(packet.payload), sizeof(packet.payload)));
-    pAdvertising->setAdvertisementData(advData);
-
-    // Configure advertisement parameters
-    pAdvertising->setMinInterval(0x0800);  // 1.28s
-    pAdvertising->setMaxInterval(0x0800);  // 1.28s
-
-    // Configure as non-connectable
-    pAdvertising->setAdvertisementType(BLE_GAP_CONN_MODE_NON);
-
-    // Enable scan response
-    pAdvertising->setScanResponse(true);
-
-    // Start advertising
-    pAdvertising->start();
-    delay(1000);  // Advertise for 1 second
-    pAdvertising->stop();
 
     // Update key cycling
     if (cycle >= REUSE_CYCLES) {
