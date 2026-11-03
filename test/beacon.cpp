@@ -3,6 +3,22 @@
 #include "beacon.h"
 
 int main() {
+    assert(!beacon::validCount(0, 4096));
+    assert(!beacon::validCount(255, 4096));
+    assert(!beacon::validCount(1, 28));
+    assert(beacon::validCount(1, 29));
+    assert(beacon::validCount(146, 4096));
+    assert(!beacon::validCount(147, 4096));
+
+    beacon::Key invalid = {};
+    invalid[0] = 0xc0;
+    assert(!beacon::validAddress(invalid));
+    memset(invalid, 0xff, sizeof(invalid));
+    invalid[0] = 0x3f;
+    assert(!beacon::validAddress(invalid));
+    invalid[5] = 0xfe;
+    assert(beacon::validAddress(invalid));
+
     // A non-palindromic vector with embedded zeros catches byte order and
     // accidental C-string truncation. Exercise every possible first byte.
     beacon::Key key = {};

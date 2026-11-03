@@ -8,49 +8,47 @@
 #define DELAY_IN_S 10
 #define REUSE_CYCLES 30
 
-static beacon::Key public_key;
-static uint8_t key_index = 0;
-static uint8_t cycle = 0;
-static uint8_t key_count = 0;
+static const esp_partition_t *partition;
+static uint8_t keyCount;
+static uint8_t keyIndex;
+static uint8_t cycle;
+static beacon::Packet packet;
+static uint8_t loadedIndex = 0xff;
 
-int load_bytes_from_partition(uint8_t *dst, size_t size, int offset) {
-    const esp_partition_t *keypart = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, "key");
-    if (keypart == NULL) {
-        Serial.println("ERROR: Could not find key partition");
-        return ESP_FAIL;
+static bool loadPacket() {
+    if (loadedIndex == keyIndex) {
+        return true;
     }
-    esp_err_t status = esp_partition_read(keypart, offset, dst, size);
-    if (status != ESP_OK) {
-        Serial.printf("ERROR: Could not read key from partition: %s\n", esp_err_to_name(status));
+    beacon::Key key;
+    const size_t offset = 1 + keyIndex * sizeof(key);
+    if (esp_partition_read(partition, offset, key, sizeof(key)) != ESP_OK ||
+        !beacon::validAddress(key)) {
+        return false;
     }
-    return status;
-}
-
-uint8_t get_key_count() {
-    uint8_t keyCount[1];
-    if (load_bytes_from_partition(keyCount, sizeof(keyCount), 0) != ESP_OK) {
-        Serial.println("ERROR: Could not read the key count, stopping.");
-        return 0;
-    }
-    return keyCount[0];
+    packet = beacon::encode(key);
+    loadedIndex = keyIndex;
+    return true;
 }
 
 void setup() {
     Serial.begin(115200);
-    Serial.println("ESP32-C3 OpenHaystack starting");
+    partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, "key");
+    uint8_t count;
+    if (!partition || esp_partition_read(partition, 0, &count, 1) != ESP_OK ||
+        !beacon::validCount(count, partition->size)) {
+        return;
+    }
+    keyIndex = esp_random() % count;
+    if (!loadPacket()) {
+        return;
+    }
 
     // NimBLE initializes NVS. Standalone operation must not wait for USB.
     NimBLEDevice::init("ESP32C3");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
-
-    // Get key count and start with random index
-    key_count = get_key_count();
-    if (key_count > 0) {
-        key_index = esp_random() % key_count;
-        cycle = 0;
-    } else {
-        Serial.println("ERROR: No keys found in partition!");
-    }
+    keyCount = count;
+    Serial.println("Beacon ready");
 }
 
 // Use NimBLE GAP directly so failures setting either half of the packet
@@ -86,21 +84,13 @@ static int advertise(const beacon::Packet &packet) {
 }
 
 void loop() {
-    if (key_count == 0) {
-        Serial.println("ERROR: No keys available, sleeping...");
+    if (keyCount == 0 || !loadPacket()) {
+        Serial.println("Missing or invalid key data. Run keywriter and reset.");
         delay(5000);
         return;
     }
 
-    // Load the key
-    int address = 1 + (key_index * sizeof(public_key));
-    if (load_bytes_from_partition(public_key, sizeof(public_key), address) != ESP_OK) {
-        Serial.println("ERROR: Could not read the key, retrying...");
-        delay(1000);
-        return;
-    }
-
-    const int rc = advertise(beacon::encode(public_key));
+    const int rc = advertise(packet);
     if (rc != 0) {
         Serial.printf("Advertising failed (NimBLE %d), retrying\n", rc);
         delay(1000);
@@ -109,7 +99,7 @@ void loop() {
 
     // Update key cycling
     if (cycle >= REUSE_CYCLES) {
-        key_index = (key_index + 1) % key_count;
+        keyIndex = (keyIndex + 1) % keyCount;
         cycle = 0;
     } else {
         cycle++;

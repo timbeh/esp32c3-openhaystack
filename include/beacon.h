@@ -7,6 +7,21 @@ namespace beacon {
 
 using Key = uint8_t[28];
 
+inline bool validCount(uint8_t count, size_t partitionSize) {
+    return count != 0 && count != 0xff && 1 + count * sizeof(Key) <= partitionSize;
+}
+
+inline bool validAddress(const Key &key) {
+    // The 46 variable bits of a static random address cannot all match.
+    uint8_t any = key[0] & 0x3f;
+    uint8_t all = key[0] | 0xc0;
+    for (unsigned i = 1; i < 6; ++i) {
+        any |= key[i];
+        all &= key[i];
+    }
+    return any != 0 && all != 0xff;
+}
+
 struct Packet {
     uint8_t address[6];  // NimBLE native order, least significant byte first
     uint8_t payload[31];
