@@ -5,28 +5,26 @@
 
 #include "beacon.h"
 
-#define DELAY_IN_S 10
-#define REUSE_CYCLES 30
+constexpr uint32_t idleMs = 10000;
 
 static const esp_partition_t *partition;
 static uint8_t keyCount;
-static uint8_t keyIndex;
-static uint8_t cycle;
-static beacon::Packet packet;
+static beacon::Rotation rotation;
+static beacon::Packet cachedPacket;
 static uint8_t loadedIndex = 0xff;
 
 static bool loadPacket() {
-    if (loadedIndex == keyIndex) {
+    if (loadedIndex == rotation.index) {
         return true;
     }
     beacon::Key key;
-    const size_t offset = 1 + keyIndex * sizeof(key);
+    const size_t offset = 1 + rotation.index * sizeof(key);
     if (esp_partition_read(partition, offset, key, sizeof(key)) != ESP_OK ||
         !beacon::validAddress(key)) {
         return false;
     }
-    packet = beacon::encode(key);
-    loadedIndex = keyIndex;
+    cachedPacket = beacon::encode(key);
+    loadedIndex = rotation.index;
     return true;
 }
 
@@ -39,7 +37,7 @@ void setup() {
         !beacon::validCount(count, partition->size)) {
         return;
     }
-    keyIndex = esp_random() % count;
+    rotation.index = esp_random() % count;
     if (!loadPacket()) {
         return;
     }
@@ -90,21 +88,13 @@ void loop() {
         return;
     }
 
-    const int rc = advertise(packet);
+    const int rc = advertise(cachedPacket);
     if (rc != 0) {
         Serial.printf("Advertising failed (NimBLE %d), retrying\n", rc);
         delay(1000);
         return;
     }
 
-    // Update key cycling
-    if (cycle >= REUSE_CYCLES) {
-        keyIndex = (keyIndex + 1) % keyCount;
-        cycle = 0;
-    } else {
-        cycle++;
-    }
-
-    // Use delay instead of sleep
-    delay(DELAY_IN_S * 1000);
+    rotation.advance(keyCount);
+    delay(idleMs);
 }

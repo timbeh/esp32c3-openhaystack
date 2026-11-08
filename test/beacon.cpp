@@ -19,6 +19,18 @@ int main() {
     invalid[5] = 0xfe;
     assert(beacon::validAddress(invalid));
 
+    beacon::Rotation rotation = {};
+    for (unsigned i = 0; i < 90; ++i) {
+        assert(rotation.index == (i / 30) % 2);
+        assert(rotation.completed == i % 30);
+        rotation.advance(2);
+    }
+    rotation = {};
+    for (unsigned i = 0; i < 1000; ++i) {
+        rotation.advance(1);
+        assert(rotation.index == 0);
+    }
+
     // A non-palindromic vector with embedded zeros catches byte order and
     // accidental C-string truncation. Exercise every possible first byte.
     beacon::Key key = {};

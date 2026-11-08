@@ -22,6 +22,20 @@ inline bool validAddress(const Key &key) {
     return any != 0 && all != 0xff;
 }
 
+constexpr uint8_t windowsPerKey = 30;
+
+struct Rotation {
+    uint8_t index;
+    uint8_t completed;
+
+    void advance(uint8_t count) {
+        if (++completed == windowsPerKey) {
+            index = (index + 1) % count;
+            completed = 0;
+        }
+    }
+};
+
 struct Packet {
     uint8_t address[6];  // NimBLE native order, least significant byte first
     uint8_t payload[31];
