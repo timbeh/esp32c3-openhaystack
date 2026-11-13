@@ -2,6 +2,10 @@
 #include <NimBLEDevice.h>
 #include <esp_partition.h>
 #include <esp_random.h>
+#ifdef BEACON_DEEP_SLEEP
+#include <esp_bt.h>
+#include <esp_sleep.h>
+#endif
 
 #include "beacon.h"
 
@@ -9,7 +13,12 @@ constexpr uint32_t idleMs = 10000;
 
 static const esp_partition_t *partition;
 static uint8_t keyCount;
+#ifdef BEACON_DEEP_SLEEP
+// Retain only rotation progress. Reload the public key from flash after wake.
+RTC_DATA_ATTR static beacon::Rotation rotation;
+#else
 static beacon::Rotation rotation;
+#endif
 static beacon::Packet cachedPacket;
 static uint8_t loadedIndex = 0xff;
 
@@ -37,7 +46,16 @@ void setup() {
         !beacon::validCount(count, partition->size)) {
         return;
     }
-    rotation.index = esp_random() % count;
+#ifdef BEACON_DEEP_SLEEP
+    const bool resume = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
+                        rotation.index < count && rotation.completed < beacon::windowsPerKey;
+#else
+    constexpr bool resume = false;
+#endif
+    if (!resume) {
+        rotation.index = esp_random() % count;
+        rotation.completed = 0;
+    }
     if (!loadPacket()) {
         return;
     }
@@ -81,6 +99,24 @@ static int advertise(const beacon::Packet &packet) {
     return ble_gap_adv_stop();
 }
 
+static void waitForNextWindow() {
+#ifdef BEACON_DEEP_SLEEP
+    if (esp_sleep_enable_timer_wakeup(idleMs * 1000ULL) == ESP_OK) {
+        NimBLEDevice::deinit();
+        if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE) {
+            esp_deep_sleep_start();
+        }
+        // Never reuse a partially shut down stack.
+        Serial.println("Bluetooth shutdown failed, restarting");
+        delay(idleMs);
+        ESP.restart();
+        return;
+    }
+    Serial.println("Could not arm sleep timer, staying awake");
+#endif
+    delay(idleMs);
+}
+
 void loop() {
     if (keyCount == 0 || !loadPacket()) {
         Serial.println("Missing or invalid key data. Run keywriter and reset.");
@@ -96,5 +132,5 @@ void loop() {
     }
 
     rotation.advance(keyCount);
-    delay(idleMs);
+    waitForNextWindow();
 }
