@@ -1,64 +1,46 @@
-# ESP32C3 OpenHaystack
+# ESP32-C3 OpenHaystack
 
-[![PlatformIO](https://img.shields.io/badge/platform-PlatformIO-orange.svg)](https://platformio.org)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+Broadcast an [OpenHaystack](https://github.com/seemoo-lab/openhaystack) Bluetooth LE
+advertisement from an ESP32-C3. This repository contains the firmware and the
+tools for generating and flashing keys. You need a separate compatible client
+to retrieve location reports. Broadcasting alone does not enroll a device in
+Apple's Find My app or guarantee reports.
 
-This project implements OpenHaystack firmware for ESP32C3 chips, allowing you to create Apple Find My network compatible accessory tags. The firmware is optimized for low power consumption and reliable operation.
+Use this only on property you own and with the consent of anyone carrying it.
+A repeated Bluetooth advertisement can let nearby observers recognize the
+device. This firmware has no built-in unwanted-tracking alert or speaker.
 
-## Table of Contents
+## Set up
 
-- [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Configuration](#configuration)
-- [Troubleshooting](#troubleshooting)
-- [Technical Details](#technical-details)
+Use an ESP32-C3 with 4 MB flash, a USB data cable and Python 3.11 or 3.13.
+The PlatformIO target is ESP32-C3-DevKitM-1, using Arduino and NimBLE.
+Check the board and back up any data you need before flashing. The firmware
+upload replaces the existing application and partition table.
 
-## Features
+Run these commands from the repository root in a checkout containing this guide.
 
-- Low power consumption with optimized sleep modes
-- Easy key generation and uploading through Python scripts
-- Built on NimBLE for reliable Bluetooth LE operation
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install platformio==6.1.18 -r scripts/requirements.txt
+pio run
+pio device list
+```
 
+In Windows PowerShell, use `py -3.11 -m venv .venv` and
+`.\.venv\Scripts\Activate.ps1` for the first two steps.
 
-## Requirements
+## Upload the firmware
 
-### Compatible with ESP32-C3 based boards
+Replace `PORT` throughout with the board's serial port, such as
+`/dev/cu.usbmodem1101`, `/dev/ttyACM0` or `COM4`. Close any serial monitor first.
 
-### Software
-- [PlatformIO](https://platformio.org/install) (recommended) or Arduino IDE
-- Python 3.7 or higher
-- Python dependencies (install using `pip install -r scripts/requirements.txt`)
+```sh
+pio run -t upload --upload-port PORT
+```
 
-
-## Installation
-
-1. Clone this repository:
-   ```bash
-   git clone https://github.com/timbeh/esp32c3-openhaystack.git
-   cd esp32c3-openhaystack
-   ```
-
-2. Install Python dependencies:
-   ```bash
-   pip install -r scripts/requirements.txt
-   ```
-
-3. Open the project in PlatformIO:
-   ```bash
-   pio project init
-   ```
-
-## Usage
-
-### Building and Uploading
-
-1. Connect your ESP32C3 board to your computer
-2. Build and upload the firmware:
-   ```bash
-   pio run -t upload
-   ```
+A new board waits for a valid advertising key. An existing, compatible key
+partition can be reused after a firmware update.
 
 ### Adding Your Keys
 
