@@ -42,32 +42,45 @@ pio run -t upload --upload-port PORT
 A new board waits for a valid advertising key. An existing, compatible key
 partition can be reused after a firmware update.
 
-### Adding Your Keys
+## Provision a key
 
-1. Generate keys using the included keygen.py script (modified generate_keys.py from [macless-haystack](https://github.com/dchristl/macless-haystack))
-   ```bash
-   python3 scripts/keygen.py
-   ```
+Choose a unique prefix in place of `demo`. Generate once and back up the
+private exports securely. Running the generator again with the same name
+will stop to protect the existing files.
 
-2. It will generate your keys into the scripts/output folder. 
-   - Copy the PREFIX_keyfile to the scripts/input folder
-   - You can import the PREFIX_devices.json to the [OpenHaystack macOS App](https://github.com/seemoo-lab/openhaystack)
+```sh
+python scripts/keygen.py -p demo
+python scripts/keywriter.py -k scripts/output/demo_keyfile --dry-run
+python scripts/keywriter.py -k scripts/output/demo_keyfile -p PORT
+```
 
-3. Upload the keys to your ESP32C3:
-   ```bash
-   python3 scripts/keywriter.py
-   ```
-   The script will:
-   - Auto-detect your ESP32C3 device
-   - Present a selection menu if multiple ports are found
+The dry run only validates the file. The last command checks the chip and its
+partition table, **replaces the key sector**, verifies the written bytes and
+resets the board. With `-k` the original file stays in place.
 
-   For manual port or keyfile specification:
-   ```bash
-   python3 scripts/keywriter.py -p /dev/tty.usbserial-XXXX -k your_keyfile
-   ```
+| File in `scripts/output/` | Use |
+| --- | --- |
+| `demo_keyfile` | Public advertising key image. Flash this file only. |
+| `demo_devices.json` | Private device export. Import it into a client that accepts this format. |
+| `demo.keys` | Private key, advertising key and its hash. Keep this backup offline. |
 
-4. After uploading keys, reset the device. It will automatically start advertising.
+Keep private exports out of source control, screenshots, logs and issue reports.
+The files are unencrypted. If you used the previous generator, consider creating
+a fresh key with a new prefix, importing the new device and reprovisioning the
+board. Keep your old exports if you still need access to older reports.
 
+### Existing files and the deployment queue
+
+- The writer accepts a count byte followed by complete 28-byte advertising keys,
+  or one standard Base64 advertising key per line. For a headerless binary file,
+  specify `--format raw` explicitly. A raw file can otherwise look like a
+  truncated count-prefixed file.
+- Without `-k`, place a single `*_keyfile` in `scripts/input/`. The writer
+  archives it in `scripts/deployed/` after verification. An existing archive
+  with the same name blocks this operation.
+- Without `-p`, the writer selects the only serial port or prompts you to choose.
+
+The generator was adapted from [macless-haystack](https://github.com/dchristl/macless-haystack/blob/main/generate_keys.py).
 
 ## Troubleshooting
 
