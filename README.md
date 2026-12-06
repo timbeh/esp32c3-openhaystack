@@ -82,55 +82,47 @@ board. Keep your old exports if you still need access to older reports.
 
 The generator was adapted from [macless-haystack](https://github.com/dchristl/macless-haystack/blob/main/generate_keys.py).
 
+## Firmware profiles
+
+| Profile | Radio schedule | Between windows |
+| --- | --- | --- |
+| `esp32-c3-devkitm-1` (default) | 1 second of advertising at an 800 ms interval | 10 second delay, USB stays available |
+| `battery` (experimental) | Same advertising window | Bluetooth shutdown, 10 second deep sleep, then reboot |
+
+Both profiles use non-connectable, non-scannable advertising. A window counts
+toward rotation only when the Bluetooth calls succeed. With multiple keys,
+the firmware advances after 30 successful windows. A single key stays in use.
+
+To try deep sleep, first provision and check the default profile. Then run
+`pio run -e battery -t upload --upload-port PORT`. Expect native USB to disappear
+during sleep. Wake and initialization add time to the cycle. A board without
+a usable key stays awake for provisioning. Current draw and battery life need
+measurement on your board.
+
 ## Troubleshooting
 
-### Common Issues
+| Symptom | What to check |
+| --- | --- |
+| No serial port | Use a data cable and run `pio device list`. If the board is sleeping, enter its bootloader using the board's BOOT and RESET buttons. |
+| Missing or invalid key data | Check that you uploaded this firmware, validate the public file with `--dry-run`, then write it and reset. |
+| Unexpected partition table | Confirm the board and upload the firmware with its [partition table](partitions.csv). The writer refuses mismatched layouts. |
+| No location reports | Check the BLE packet first, then confirm the client imported the matching private export. Report availability depends on the client and network. |
 
-1. **No keys found in partition**
-   - Verify key upload using the keywriter script
-   - Check the serial monitor for error messages
+The native USB serial monitor runs at 115200 baud. Close it before flashing.
 
-2. **Device not visible in Find My**
-   - Ensure correct public keys are uploaded
-   - Verify keys are registered in the OpenHaystack or equivalent app
-   - Try the [`fix-hint-byte`](https://github.com/timbeh/esp32c3-openhaystack/tree/fix-hint-byte) branch which adds a missing hint byte (see below)
-
-### Testing Branch: Hint Byte Fix
-
-There is a testing branch [`fix-hint-byte`](https://github.com/timbeh/esp32c3-openhaystack/tree/fix-hint-byte) that adds a missing hint byte to the advertisement data. The current main branch advertises 29 bytes, but some Find My collecting devices may expect 30 bytes per the official OpenHaystack format. This fix adds the hint byte (`0x00`) to match Apple's Find My network advertisement specification.
-
-If your beacon is not being detected by the Find My network, try the `fix-hint-byte` branch:
-
-```bash
-git checkout fix-hint-byte
-pio run -t upload
+```sh
+pio device monitor --port PORT --baud 115200
 ```
 
-**Please report back** if this improves detection by opening an issue or commenting on the relevant GitHub issue.
+## Packet and storage
 
-### Common Issues (continued)
+The firmware includes the hint byte discussed in [issue #1](https://github.com/timbeh/esp32c3-openhaystack/issues/1).
+The complete data structure is **31 bytes**. The leading `0x1e` counts the
+following 30 bytes, including the `0xff` type. The manufacturer data occupies
+29 bytes and ends with a zero hint. This follows the
+[OpenHaystack ESP32 reference](https://github.com/seemoo-lab/openhaystack/blob/main/Firmware/ESP32/main/openhaystack_main.c).
 
-3. **Port not detected**
-   - Install correct USB drivers for your ESP32C3 board
-   - Check device manager for COM port assignment
-
-
-## Technical Details
-
-### Architecture
-
-- Built on NimBLE for Bluetooth LE functionality
-- Uses ESP32C3's low-power capabilities
-- Stores keys in dedicated flash partition
-
-### Power Management Settings
-
-The firmware is optimized for low power operation:
-- Advertises for only 20ms
-- Uses light sleep between advertisements
-
-### Power Consumption
-
-- Average current: ~20μA in sleep mode
-- Peak current during advertisement: ~10mA
-- Battery life depends on advertisement interval and sleep duration
+The `key` partition at `0x310000` occupies a single 4096-byte sector. It holds
+one count byte and up to 146 public advertising keys. The existing `nvs_keys`
+subtype is retained for layout compatibility. The firmware reads raw bytes
+and never needs your private key.
