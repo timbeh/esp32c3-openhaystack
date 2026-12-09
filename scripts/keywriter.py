@@ -197,6 +197,11 @@ def main(argv=None):
         write_key_partition(args.port or select_port(), image)
         print("Key partition verified")
         if not args.keyfile:
+            # A queued file can be replaced while the board is connected.
+            if path.is_symlink() or load_image(path, args.format) != image:
+                raise ValueError(
+                    "Queued input changed during flashing. Skipped archive."
+                )
             os.link(path, target)  # Atomic, never overwrites an existing deployment.
             path.unlink()
             print(f"Archived input in {target}")

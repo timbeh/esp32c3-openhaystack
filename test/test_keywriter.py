@@ -76,6 +76,35 @@ class WriterTests(unittest.TestCase):
         self.tool.detect_chip.assert_not_called()
         self.assertEqual(self.archive.read_bytes(), b"keep")
 
+    def test_replaced_input_is_left_for_the_next_deployment(self):
+        replacement = IMAGE[:-1] + b"X"
+        self.tool.reset_chip.side_effect = lambda esp: self.path.write_bytes(
+            replacement
+        )
+        with self.assertRaisesRegex(SystemExit, "Queued input changed"):
+            keywriter.main([])
+        self.assertEqual(self.path.read_bytes(), replacement)
+        self.assertFalse(self.archive.exists())
+
+    def test_failed_write_keeps_the_original_input(self):
+        self.tool.write_flash.side_effect = RuntimeError("connection lost")
+        with self.assertRaisesRegex(SystemExit, "connection lost"):
+            keywriter.main([])
+        self.assertEqual(self.path.read_bytes(), IMAGE)
+        self.assertFalse(self.archive.exists())
+        self.tool.reset_chip.assert_not_called()
+
+    def test_private_exports_and_oversized_files_never_reach_the_port(self):
+        for name in ("demo.keys", "demo_devices.json"):
+            path = self.path.with_name(name)
+            path.write_bytes(IMAGE)
+            with self.assertRaisesRegex(SystemExit, "Private exports"):
+                keywriter.main(["-k", str(path)])
+        self.path.write_bytes(b" " * 20000)
+        with self.assertRaisesRegex(SystemExit, "too large"):
+            keywriter.main([])
+        self.tool.detect_chip.assert_not_called()
+
     def test_wrong_chip_never_writes(self):
         self.chip.CHIP_NAME = "ESP32"
         with self.assertRaises(SystemExit):
