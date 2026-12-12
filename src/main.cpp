@@ -37,8 +37,7 @@ static bool loadPacket() {
     return true;
 }
 
-void setup() {
-    Serial.begin(115200);
+static void startBeacon() {
     partition = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, "key");
     uint8_t count;
@@ -48,7 +47,8 @@ void setup() {
     }
 #ifdef BEACON_DEEP_SLEEP
     const bool resume = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
-                        rotation.index < count && rotation.completed < beacon::windowsPerKey;
+                        rotation.index < count &&
+                        rotation.completed < beacon::windowsPerKey;
 #else
     constexpr bool resume = false;
 #endif
@@ -117,8 +117,19 @@ static void waitForNextWindow() {
     delay(idleMs);
 }
 
+void setup() {
+    Serial.begin(115200);
+    startBeacon();
+}
+
 void loop() {
-    if (keyCount == 0 || !loadPacket()) {
+    if (keyCount == 0) {
+        Serial.println("Cannot load keys. Check provisioning. Retrying in 5 seconds.");
+        delay(5000);
+        startBeacon();
+        return;
+    }
+    if (!loadPacket()) {
         Serial.println("Missing or invalid key data. Run keywriter and reset.");
         delay(5000);
         return;
