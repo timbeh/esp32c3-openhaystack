@@ -126,3 +126,8 @@ The `key` partition at `0x310000` occupies a single 4096-byte sector. It holds
 one count byte and up to 146 public advertising keys. The existing `nvs_keys`
 subtype is retained for layout compatibility. The firmware reads raw bytes
 and never needs your private key.
+
+## Testing
+
+The [verification guide](docs/verification.md) covers local tests, both builds,
+board checks and what to include in a redacted bug report.
