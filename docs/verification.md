@@ -2,7 +2,7 @@
 
 ## Local tests
 
-From the repository root, activate the environment from the [setup guide](../README.md#set-up).
+From the repository root, activate the environment from the [installation guide](../README.md#installation).
 Use a C++11 compiler for the packet tests. These commands work on macOS and Linux.
 
 ```sh

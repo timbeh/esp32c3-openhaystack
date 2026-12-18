@@ -1,39 +1,86 @@
 # ESP32-C3 OpenHaystack
 
-Broadcast an [OpenHaystack](https://github.com/seemoo-lab/openhaystack) Bluetooth LE
-advertisement from an ESP32-C3. This repository contains the firmware and the
-tools for generating and flashing keys. You need a separate compatible client
-to retrieve location reports. Broadcasting alone does not enroll a device in
-Apple's Find My app or guarantee reports.
+[![PlatformIO](https://img.shields.io/badge/platform-PlatformIO-orange.svg)](https://platformio.org)
+[![Bluetooth LE with NimBLE](https://img.shields.io/badge/Bluetooth%20LE-NimBLE-0075C9.svg)](https://github.com/h2zero/NimBLE-Arduino)
+[![Checks](https://github.com/timbeh/esp32c3-openhaystack/actions/workflows/checks.yml/badge.svg?branch=dev)](https://github.com/timbeh/esp32c3-openhaystack/actions/workflows/checks.yml?query=branch%3Adev)
 
-Use this only on property you own and with the consent of anyone carrying it.
-A repeated Bluetooth advertisement can let nearby observers recognize the
-device. This firmware has no built-in unwanted-tracking alert or speaker.
+**Turn a spare ESP32-C3 into your own [OpenHaystack](https://github.com/seemoo-lab/openhaystack) tag for Apple’s Find My network.**
 
-## Set up
+Leave your camera bag at a café and a passing iPhone could help you find it.
+The phone picks up your tag’s Bluetooth LE signal and can upload an encrypted
+report of where it spotted the tag. The ESP32-C3 needs no GPS, Wi-Fi connection,
+or SIM card.
 
-Use an ESP32-C3 with 4 MB flash, a USB data cable and Python 3.11 or 3.13.
-The PlatformIO target is ESP32-C3-DevKitM-1, using Arduino and NimBLE.
-Check the board and back up any data you need before flashing. The firmware
-upload replaces the existing application and partition table.
+Flash the firmware over USB, generate your keys with the included Python tools,
+and import your tag into a compatible OpenHaystack client.
 
-Run these commands from the repository root in a checkout containing this guide.
+## Table of Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Technical Details](#technical-details)
+- [Testing](#testing)
+
+## Features
+
+- **Standalone operation** — Once set up, your tag broadcasts as soon as you power it on.
+- **Two power profiles** — Keep USB available for development or try the experimental deep sleep mode.
+- **Local key generation** — Your private key stays on your computer. Only the public key goes on the board.
+- **Verified uploads** — Check the key file offline and verify the bytes written to flash.
+- **Compact NimBLE firmware** — The default build uses [22.8% less flash and 7.9% less static RAM](docs/review.md#local-measurements) than the original.
+
+## Requirements
+
+- An ESP32-C3 board with 4 MB of flash and a USB data cable
+- Python 3.11 or 3.13 on your computer
+- [PlatformIO](https://platformio.org/install), installed in the next step
+- A compatible OpenHaystack client to retrieve and decrypt location reports
+
+The tag doesn’t pair directly with Apple’s Find My app. Reports depend on
+nearby devices picking up the signal and your client retrieving them.
+
+## Installation
+
+### 1. Clone the repository
+
+```sh
+git clone --branch dev https://github.com/timbeh/esp32c3-openhaystack.git
+cd esp32c3-openhaystack
+```
+
+### 2. Install PlatformIO and the Python tools
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install platformio==6.1.18 -r scripts/requirements.txt
-pio run
-pio device list
 ```
 
 In Windows PowerShell, use `py -3.11 -m venv .venv` and
 `.\.venv\Scripts\Activate.ps1` for the first two steps.
 
-## Upload the firmware
+## Usage
+
+Use the tag only on property you own and with the consent of anyone carrying it.
+Nearby observers can recognize a repeated Bluetooth signal. The firmware has
+no built-in unwanted-tracking alert or speaker.
+
+### 1. Build and upload the firmware
+
+Connect your board over USB. Build the firmware and find the board’s serial port.
+
+```sh
+pio run
+pio device list
+```
 
 Replace `PORT` throughout with the board's serial port, such as
 `/dev/cu.usbmodem1101`, `/dev/ttyACM0` or `COM4`. Close any serial monitor first.
+Back up any data you need. Uploading replaces the application and partition table.
 
 ```sh
 pio run -t upload --upload-port PORT
@@ -42,7 +89,7 @@ pio run -t upload --upload-port PORT
 A new board waits for a valid advertising key. An existing, compatible key
 partition can be reused after a firmware update.
 
-## Provision a key
+### 2. Generate and upload your key
 
 Choose a unique prefix in place of `demo`. Generate once and back up the
 private exports securely. Running the generator again with the same name
@@ -57,6 +104,12 @@ python scripts/keywriter.py -k scripts/output/demo_keyfile -p PORT
 The dry run only validates the file. The last command checks the chip and its
 partition table, **replaces the key sector**, verifies the written bytes and
 resets the board. With `-k` the original file stays in place.
+
+### 3. Import your tag
+
+Import `scripts/output/demo_devices.json` into your OpenHaystack client.
+You can now unplug the board from your computer and run it from a suitable
+power supply.
 
 | File in `scripts/output/` | Use |
 | --- | --- |
@@ -82,7 +135,10 @@ board. Keep your old exports if you still need access to older reports.
 
 The generator was adapted from [macless-haystack](https://github.com/dchristl/macless-haystack/blob/main/generate_keys.py).
 
-## Firmware profiles
+## Configuration
+
+The [PlatformIO configuration](platformio.ini) targets the ESP32-C3-DevKitM-1
+using Arduino and NimBLE. Choose a firmware profile when you build or upload.
 
 | Profile | Radio schedule | Between windows |
 | --- | --- | --- |
@@ -114,13 +170,17 @@ The native USB serial monitor runs at 115200 baud. Close it before flashing.
 pio device monitor --port PORT --baud 115200
 ```
 
-## Packet and storage
+## Technical Details
+
+### Bluetooth LE advertisement
 
 The firmware includes the hint byte discussed in [issue #1](https://github.com/timbeh/esp32c3-openhaystack/issues/1).
 The complete data structure is **31 bytes**. The leading `0x1e` counts the
 following 30 bytes, including the `0xff` type. The manufacturer data occupies
 29 bytes and ends with a zero hint. This follows the
 [OpenHaystack ESP32 reference](https://github.com/seemoo-lab/openhaystack/blob/main/Firmware/ESP32/main/openhaystack_main.c).
+
+### Key storage
 
 The `key` partition at `0x310000` occupies a single 4096-byte sector. It holds
 one count byte and up to 146 public advertising keys. The existing `nvs_keys`
